@@ -1,0 +1,64 @@
+name: Deploy NestJS Server to EC2 with PM2
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy-server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+
+    # 👇 Only run if commit message contains 'DEPLOY SERVER'
+    if: contains(github.event.head_commit.message, 'DEPLOY SERVER')
+
+    steps:
+      # 1. Checkout repo
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # 2. Setup Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      # 3. Install dependencies & build
+      - name: Install & build
+        run: |
+          npm ci
+          npm run build
+
+      # 4. Archive build files (dist + package files)
+      - name: Prepare artifact
+        run: |
+          tar -czf server.tar.gz dist package.json package-lock.json
+
+      # 5. Copy files to EC2 (inside efp-admin/server)
+      - name: Copy build to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "server/server.tar.gz"
+          target: "~/project/server"
+
+      # 6. SSH into EC2 and deploy with PM2
+      - name: Deploy on EC2
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd ~/project/server
+            tar -xzf server.tar.gz
+            rm -f server.tar.gz
+            echo "${{ secrets.SERVER_ENV_FILE }}" > .env
+            npm ci --omit=dev
+            pm2 restart nestjs-server || pm2 start dist/main.js --name "nestjs-server"
+            pm2 save
